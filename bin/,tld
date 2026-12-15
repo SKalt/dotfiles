@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+### ,tld [--no-cc]
+###
+### Fuzzy-find an IANA top-level domain.
+###
+### Options:
+###   --no-cc  Exclude 2-character country-code TLDs.
+set -euo pipefail
+
+usage() {
+  sed -n 's/^### \{0,1\}//p' "$0"
+}
+
+no_cc=0
+for arg in "$@"; do
+  case "$arg" in
+    --no-cc) no_cc=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *)
+      echo ",tld: unknown option: $arg" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+cache_root="${XDG_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}"
+cache_file="$cache_root/tld/tlds-alpha-by-domain.txt"
+tmp_file=
+
+cleanup() {
+  if [ -n "$tmp_file" ]; then
+    rm -f "$tmp_file"
+  fi
+}
+trap cleanup EXIT
+
+is_fresh() {
+  [ -f "$cache_file" ] || return 1
+  local mtime now
+  mtime=$(stat -c %Y "$cache_file" 2>/dev/null || stat -f %m "$cache_file" 2>/dev/null) || return 1
+  now=$(date +%s)
+  [ $((now - mtime)) -lt 86400 ] # 86400s = 1d
+}
+
+if ! is_fresh; then
+  mkdir -p "$(dirname "$cache_file")"
+  tmp_file=$(mktemp "${cache_file}.XXXXXX")
+  if curl -fsS --retry 2 -o "$tmp_file" https://data.iana.org/TLD/tlds-alpha-by-domain.txt \
+    && [ -s "$tmp_file" ]; then
+    mv -f "$tmp_file" "$cache_file"
+    tmp_file=
+  elif [ -s "$cache_file" ]; then
+    echo ",tld: download failed; using cached copy" >&2
+  else
+    echo ",tld: failed to download TLD list" >&2
+    exit 1
+  fi
+fi
+
+awk -v no_cc="$no_cc" '
+  /^#/ { next }
+  length($0) == 0 { next }
+  no_cc && length($0) == 2 { next }
+  { print }
+' "$cache_file" | fzf
